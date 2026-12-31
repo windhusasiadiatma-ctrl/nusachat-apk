@@ -489,7 +489,7 @@
           <div class="flex items-center justify-between">
             <span class="text-xs font-semibold flex items-center gap-1.5">
               <i data-lucide="cloud" class="w-4 h-4 text-accent"></i>
-              <span>Sinkronisasi Cloud (Firebase) • v2.6-CLD</span>
+              <span>Sinkronisasi Cloud (Firebase) • v2.7-FCM</span>
             </span>
             <span id="cloud-status-badge" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400">Lokal</span>
           </div>
@@ -1295,6 +1295,54 @@
         avatarAnim: state.user.avatarAnim || 'none',
         updatedAt: firebase.firestore.FieldValue.serverTimestamp()
       }, { merge: true }).catch(() => {});
+      initNativePushNotifications(uid);
+    }
+
+    let pushInitDone = false;
+    function initNativePushNotifications(uid) {
+      if (pushInitDone || !uid || !cloudReady) return;
+      const cap = window.Capacitor;
+      if (!cap || !cap.isNativePlatform || !cap.isNativePlatform()) return;
+      const PushNotifications = cap.Plugins && cap.Plugins.PushNotifications;
+      if (!PushNotifications) return;
+      pushInitDone = true;
+
+      try {
+        PushNotifications.addListener('registration', token => {
+          if (token && token.value) {
+            fbDb.collection('users').doc(uid).set({
+              fcmToken: token.value,
+              platform: 'android',
+              fcmUpdatedAt: firebase.firestore.FieldValue.serverTimestamp()
+            }, { merge: true }).catch(() => {});
+            setCloudDiag('Terhubung ke Firestore & Notifikasi FCM aktif.');
+          }
+        });
+        PushNotifications.addListener('registrationError', err => {
+          setCloudDiag('Firestore aktif. FCM: ' + (err && err.error ? err.error : 'belum aktif'));
+        });
+        PushNotifications.addListener('pushNotificationReceived', notif => {
+          playChime('recv');
+          if (notif && notif.title) showToast(notif.title + (notif.body ? ': ' + notif.body : ''), 'info');
+        });
+        PushNotifications.addListener('pushNotificationActionPerformed', action => {
+          const data = action && action.notification && action.notification.data;
+          if (data && data.callerPhone) {
+            const cDigits = canonicalPhoneDigits(data.callerPhone);
+            const found = state.chats.find(c => canonicalPhoneDigits(c.phone) === cDigits);
+            if (found) openChat(found.id);
+          }
+        });
+        PushNotifications.requestPermissions().then(res => {
+          if (res && res.receive === 'granted') {
+            PushNotifications.register();
+          } else {
+            setCloudDiag('Firestore aktif. Izin notifikasi Android belum diizinkan.');
+          }
+        }).catch(() => {});
+      } catch (e) {
+        pushInitDone = false;
+      }
     }
 
     function listenCloudUsers() {
