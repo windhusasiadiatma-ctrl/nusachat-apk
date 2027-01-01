@@ -489,7 +489,7 @@
           <div class="flex items-center justify-between">
             <span class="text-xs font-semibold flex items-center gap-1.5">
               <i data-lucide="cloud" class="w-4 h-4 text-accent"></i>
-              <span>Sinkronisasi Cloud (Firebase) • v2.7-FCM</span>
+              <span>Sinkronisasi Cloud (Firebase) • v2.8-PUSH</span>
             </span>
             <span id="cloud-status-badge" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400">Lokal</span>
           </div>
@@ -1342,6 +1342,35 @@
         }).catch(() => {});
       } catch (e) {
         pushInitDone = false;
+      }
+    }
+
+    const PUSH_WORKER_URL = 'https://nusachat-push-79de.windhusasiadiatma.workers.dev';
+    async function sendCloudPush(targetDigits, title, body, data = {}) {
+      if (!cloudReady || !targetDigits || !PUSH_WORKER_URL) return;
+      try {
+        let token = cloudUsersCache[targetDigits]?.fcmToken;
+        if (!token) {
+          const snap = await fbDb.collection('users').doc(targetDigits).get();
+          if (snap.exists) {
+            const d = snap.data() || {};
+            cloudUsersCache[targetDigits] = { ...(cloudUsersCache[targetDigits] || {}), ...d };
+            token = d.fcmToken;
+          }
+        }
+        if (!token) return;
+        await fetch(PUSH_WORKER_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            targetToken: token,
+            title: String(title || 'NusaChat'),
+            body: String(body || 'Pesan baru'),
+            data: Object.fromEntries(Object.entries(data || {}).map(([k, v]) => [k, String(v ?? '')]))
+          })
+        });
+      } catch (e) {
+        console.warn('Push trigger skipped:', e?.message || e);
       }
     }
 
@@ -2596,6 +2625,23 @@
               deletedForAll: false,
               ts: firebase.firestore.FieldValue.serverTimestamp()
             });
+            if (!chat.isGroup && chat.phone) {
+              const targetDigits = canonicalPhoneDigits(chat.phone);
+              const previewMap = {
+                image: 'Mengirim foto',
+                video: 'Mengirim video',
+                voice: 'Mengirim pesan suara',
+                audio: 'Mengirim audio',
+                file: 'Mengirim berkas',
+                location: 'Membagikan lokasi'
+              };
+              const previewBody = (msg.text && msg.text.trim()) ? msg.text.trim().slice(0, 120) : (previewMap[msg.type] || 'Pesan baru');
+              sendCloudPush(targetDigits, state.user.name || 'NusaChat', previewBody, {
+                kind: 'message',
+                callerPhone: myPhoneDigits,
+                roomId
+              });
+            }
             if ((msg.type === 'video' || msg.type === 'voice') && (usedCloudinary || rawDataUrl)) {
               const label = msg.type === 'voice' ? 'Pesan suara' : 'Video';
               showToast(usedCloudinary ? `${label} terkirim ke Cloudinary!` : `${label} terkirim ke cloud!`, 'success');
@@ -2969,6 +3015,12 @@
             status: 'ringing',
             offer: { type: offer.type, sdp: offer.sdp },
             ts: firebase.firestore.FieldValue.serverTimestamp()
+          });
+          const callTitle = isVideo ? 'Panggilan Video Masuk' : 'Panggilan Suara Masuk';
+          sendCloudPush(digits, callTitle, state.user.name || state.user.phone || 'NusaChat', {
+            kind: 'call',
+            callType: type,
+            callerPhone: canonicalPhoneDigits(state.user.phone)
           });
         } catch {
           showToast('Gagal membuat koneksi panggilan WebRTC.', 'error');
